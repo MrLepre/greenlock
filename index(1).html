@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<title>VTT Blue Lock - P2P</title>
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+  body { background: #121212; color: #fff; font-family: sans-serif; display: flex; flex-direction: column; align-items: center; height: 100vh; overflow: hidden; }
+  #toolbar { width: 100%; padding: 8px 14px; background: #1e1e1e; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; border-bottom: 1px solid #333; font-size: 13px; }
+  input[type="text"] { padding: 5px 8px; border-radius: 4px; border: 1px solid #444; background: #121212; color: #fff; width: 150px; }
+  button { background: #2563eb; color: white; border: none; padding: 6px 10px; border-radius: 4px; cursor: pointer; font-weight: bold; }
+  button:hover { background: #1d4ed8; }
+  .btn-green { background: #16a34a; }
+  .btn-green:hover { background: #15803d; }
+  .btn-red { background: #dc2626; }
+  .btn-red:hover { background: #b91c1c; }
+  #status { font-weight: bold; color: #facc15; }
+  #board-wrapper { flex: 1; display: flex; justify-content: center; align-items: center; width: 100%; overflow: auto; padding: 16px; }
+  #field { position: relative; width: 1120px; height: 680px; background-color: #2e7d32; background-image: linear-gradient(to right, rgba(255,255,255,0.12) 1px, transparent 1px), linear-gradient(to bottom, rgba(255,255,255,0.12) 1px, transparent 1px), repeating-linear-gradient(90deg, rgba(0,0,0,0.06) 0px, rgba(0,0,0,0.06) 80px, transparent 80px, transparent 160px); background-size: 40px 40px, 40px 40px, 100% 100%; border: 4px solid #fff; box-shadow: 0 0 30px rgba(0,0,0,0.8); }
+  .mid-line { position: absolute; left: 50%; top: 0; bottom: 0; width: 3px; background: rgba(255,255,255,0.85); transform: translateX(-50%); }
+  .center-circle { position: absolute; left: 50%; top: 50%; width: 160px; height: 160px; border: 3px solid rgba(255,255,255,0.85); border-radius: 50%; transform: translate(-50%, -50%); }
+  .penalty-left, .penalty-right { position: absolute; top: 50%; width: 160px; height: 360px; border: 3px solid rgba(255,255,255,0.85); transform: translateY(-50%); }
+  .penalty-left { left: -3px; border-left: none; }
+  .penalty-right { right: -3px; border-right: none; }
+  .token { position: absolute; width: 44px; height: 44px; border-radius: 50%; border: 2px solid #fff; background-size: cover; background-position: center; cursor: grab; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: bold; box-shadow: 0 4px 8px rgba(0,0,0,0.6); transform: translate(-50%, -50%); z-index: 10; transition: left 0.06s linear, top 0.06s linear; }
+  .token.dragging { transition: none; cursor: grabbing; z-index: 25; transform: translate(-50%, -50%) scale(1.12); }
+  .token span { position: absolute; bottom: -17px; background: rgba(0,0,0,0.85); padding: 1px 6px; border-radius: 3px; white-space: nowrap; pointer-events: none; }
+  .team-a { background-color: #1e3a8a; border-color: #60a5fa; }
+  .team-b { background-color: #7f1d1d; border-color: #f87171; }
+  .ball { width: 26px; height: 26px; background: radial-gradient(circle at 30% 30%, #ffffff, #cbd5e1 60%, #1e293b); border: 2px solid #000; z-index: 15; }
+  #editModal { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.75); z-index: 100; justify-content: center; align-items: center; }
+  .modal-box { background: #1e1e1e; padding: 20px; border-radius: 8px; border: 1px solid #444; width: 320px; display: flex; flex-direction: column; gap: 10px; }
+  .modal-box input[type="text"] { width: 100%; padding: 8px; }
+  .modal-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 8px; }
+</style>
+</head>
+<body>
+<div id="toolbar">
+  <strong>⚽ Blue Lock VTT</strong>
+  <button class="btn-green" onclick="createRoom()">Criar Sala (Mestre)</button>
+  <input type="text" id="roomInput" placeholder="Código da Sala">
+  <button onclick="joinRoom()">Entrar</button>
+  <button onclick="copyRoomId()" id="copyBtn" style="display:none;">Copiar Código</button>
+  <span id="status">Modo Local</span>
+  <label><input type="checkbox" id="snapGrid" checked> Grid</label>
+  <button class="btn-red" onclick="resetPositions()" style="margin-left:auto;">Resetar Posições</button>
+</div>
+<div id="board-wrapper">
+  <div id="field">
+    <div class="mid-line"></div>
+    <div class="center-circle"></div>
+    <div class="penalty-left"></div>
+    <div class="penalty-right"></div>
+  </div>
+</div>
+<div id="editModal">
+  <div class="modal-box">
+    <h3>Editar Jogador</h3>
+    <label>Nome:</label>
+    <input type="text" id="editName">
+    <label>Link da Imagem (URL):</label>
+    <input type="text" id="editUrl" placeholder="https://...">
+    <label>Ou enviar foto do PC:</label>
+    <input type="file" id="editFile" accept="image/*">
+    <div class="modal-actions">
+      <button style="background:#555;" onclick="closeModal()">Cancelar</button>
+      <button onclick="saveTokenEdit()">Salvar</button>
+    </div>
+  </div>
+</div>
+<script>
+  const field = document.getElementById('field');
+  const statusEl = document.getElementById('status');
+  const GRID = 40;
+  let editingId = null;
+  let peer = null, isHost = false, connections = [], hostConn = null, myRoomCode = '';
+
+  const defaultTokens = [
+    { id: 'ball', name: '', team: 'ball', x: 560, y: 340, img: '' },
+    { id: 'a1', name: 'Goleiro A', team: 'team-a', x: 40, y: 340, img: '' },
+    { id: 'a2', name: 'Zagueiro 1', team: 'team-a', x: 180, y: 140, img: '' },
+    { id: 'a3', name: 'Zagueiro 2', team: 'team-a', x: 180, y: 280, img: '' },
+    { id: 'a4', name: 'Zagueiro 3', team: 'team-a', x: 180, y: 400, img: '' },
+    { id: 'a5', name: 'Zagueiro 4', team: 'team-a', x: 180, y: 540, img: '' },
+    { id: 'a6', name: 'Meio 1', team: 'team-a', x: 340, y: 200, img: '' },
+    { id: 'a7', name: 'Meio 2', team: 'team-a', x: 340, y: 340, img: '' },
+    { id: 'a8', name: 'Meio 3', team: 'team-a', x: 340, y: 480, img: '' },
+    { id: 'a9', name: 'Atacante 1', team: 'team-a', x: 480, y: 160, img: '' },
+    { id: 'a10', name: 'Atacante 2', team: 'team-a', x: 520, y: 340, img: '' },
+    { id: 'a11', name: 'Atacante 3', team: 'team-a', x: 480, y: 520, img: '' },
+    { id: 'b1', name: 'Goleiro B', team: 'team-b', x: 1080, y: 340, img: '' },
+    { id: 'b2', name: 'Zagueiro 1', team: 'team-b', x: 940, y: 140, img: '' },
+    { id: 'b3', name: 'Zagueiro 2', team: 'team-b', x: 940, y: 280, img: '' },
+    { id: 'b4', name: 'Zagueiro 3', team: 'team-b', x: 940, y: 400, img: '' },
+    { id: 'b5', name: 'Zagueiro 4', team: 'team-b', x: 940, y: 540, img: '' },
+    { id: 'b6', name: 'Meio 1', team: 'team-b', x: 780, y: 200, img: '' },
+    { id: 'b7', name: 'Meio 2', team: 'team-b', x: 780, y: 340, img: '' },
+    { id: 'b8', name: 'Meio 3', team: 'team-b', x: 780, y: 480, img: '' },
+    { id: 'b9', name: 'Atacante 1', team: 'team-b', x: 640, y: 160, img: '' },
+    { id: 'b10', name: 'Atacante 2', team: 'team-b', x: 600, y: 340, img: '' },
+    { id: 'b11', name: 'Atacante 3', team: 'team-b', x: 640, y: 520, img: '' }
+  ];
+
+  let tokensState = JSON.parse(localStorage.getItem('bluelock_vtt_save')) || JSON.parse(JSON.stringify(defaultTokens));
+
+  function saveLocal() { localStorage.setItem('bluelock_vtt_save', JSON.stringify(tokensState)); }
+  function renderAll() { tokensState.forEach(renderToken); }
+
+  function renderToken(data) {
+    let el = document.getElementById(data.id);
+    if (!el) {
+      el = document.createElement('div');
+      el.className = `token ${data.team}`;
+      el.id = data.id;
+      setupDrag(el, data.team);
+      if (data.team !== 'ball') {
+        const label = document.createElement('span');
+        el.appendChild(label);
+        el.addEventListener('contextmenu', (e) => { e.preventDefault(); openModal(data.id); });
+      }
+      field.appendChild(el);
+    }
+    if (!el.classList.contains('dragging')) {
+      el.style.left = data.x + 'px';
+      el.style.top = data.y + 'px';
+    }
+    if (data.team !== 'ball') {
+      el.querySelector('span').innerText = data.name;
+      el.style.backgroundImage = data.img ? `url('${data.img}')` : 'none';
+    }
+  }
+
+  function setupDrag(el, team) {
+    let isDragging = false;
+    el.addEventListener('mousedown', (e) => { if (e.button === 0) { isDragging = true; el.classList.add('dragging'); } });
+    window.addEventListener('mousemove', (e) => {
+      if (!isDragging) return;
+      const rect = field.getBoundingClientRect();
+      let x = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+      let y = Math.max(0, Math.min(rect.height, e.clientY - rect.top));
+      if (document.getElementById('snapGrid').checked && team !== 'ball') {
+        x = Math.round(x / GRID) * GRID;
+        y = Math.round(y / GRID) * GRID;
+      }
+      el.style.left = x + 'px';
+      el.style.top = y + 'px';
+    });
+    window.addEventListener('mouseup', () => {
+      if (!isDragging) return;
+      isDragging = false;
+      el.classList.remove('dragging');
+      updateTokenData(el.id, { x: parseInt(el.style.left), y: parseInt(el.style.top) });
+    });
+  }
+
+  function updateTokenData(id, changes, fromNetwork = false) {
+    const token = tokensState.find(t => t.id === id);
+    if (!token) return;
+    Object.assign(token, changes);
+    renderToken(token);
+    saveLocal();
+    if (!fromNetwork) broadcast({ type: 'UPDATE_TOKEN', id, changes });
+  }
+
+  function createRoom() {
+    if (peer) peer.destroy();
+    isHost = true;
+    const randomCode = 'bluelock-' + Math.floor(1000 + Math.random() * 9000);
+    statusEl.innerText = 'Criando sala...';
+    peer = new Peer(randomCode);
+    peer.on('open', (id) => {
+      myRoomCode = id;
+      document.getElementById('roomInput').value = id;
+      document.getElementById('copyBtn').style.display = 'inline-block';
+      statusEl.innerText = `● Sala Aberta (${id}) - 0 jogadores`;
+      statusEl.style.color = '#4ade80';
+    });
+    peer.on('connection', (conn) => {
+      connections.push(conn);
+      updatePlayerCount();
+      conn.on('open', () => conn.send({ type: 'SYNC_ALL', state: tokensState }));
+      conn.on('data', (msg) => handleNetworkMessage(msg, conn));
+      conn.on('close', () => { connections = connections.filter(c => c !== conn); updatePlayerCount(); });
+    });
+  }
+
+  function joinRoom() {
+    const code = document.getElementById('roomInput').value.trim();
+    if (!code) return alert('Cole o código da sala do Mestre primeiro!');
+    if (peer) peer.destroy();
+    isHost = false;
+    statusEl.innerText = 'Conectando ao Mestre...';
+    peer = new Peer();
+    peer.on('open', () => {
+      hostConn = peer.connect(code);
+      hostConn.on('open', () => { statusEl.innerText = `● Conectado à sala ${code}`; statusEl.style.color = '#4ade80'; });
+      hostConn.on('data', (msg) => handleNetworkMessage(msg));
+      hostConn.on('close', () => { statusEl.innerText = '✖ Desconectado da sala'; statusEl.style.color = '#f87171'; });
+    });
+  }
+
+  function broadcast(msg, excludeConn = null) {
+    if (isHost) connections.forEach(c => { if (c !== excludeConn && c.open) c.send(msg); });
+    else if (hostConn && hostConn.open) hostConn.send(msg);
+  }
+
+  function handleNetworkMessage(msg, senderConn = null) {
+    if (msg.type === 'SYNC_ALL') { tokensState = msg.state; renderAll(); }
+    else if (msg.type === 'UPDATE_TOKEN') {
+      updateTokenData(msg.id, msg.changes, true);
+      if (isHost) broadcast(msg, senderConn);
+    }
+  }
+
+  function updatePlayerCount() { statusEl.innerText = `● Sala Aberta (${myRoomCode}) - ${connections.length} conectado(s)`; }
+  function copyRoomId() { navigator.clipboard.writeText(myRoomCode); alert('Código copiado: ' + myRoomCode); }
+
+  function openModal(id) {
+    editingId = id;
+    const token = tokensState.find(t => t.id === id);
+    document.getElementById('editName').value = token.name;
+    document.getElementById('editUrl').value = token.img.startsWith('data:') ? '' : token.img;
+    document.getElementById('editFile').value = '';
+    document.getElementById('editModal').style.display = 'flex';
+  }
+  function closeModal() { document.getElementById('editModal').style.display = 'none'; editingId = null; }
+
+  function compressImage(file) {
+    return new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onload = (e) => {
+        const img = new Image();
+        img.onload = () => {
+          const canvas = document.createElement('canvas');
+          canvas.width = 110; canvas.height = 110;
+          canvas.getContext('2d').drawImage(img, 0, 0, 110, 110);
+          resolve(canvas.toDataURL('image/webp', 0.8));
+        };
+        img.src = e.target.result;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function saveTokenEdit() {
+    const name = document.getElementById('editName').value;
+    let img = document.getElementById('editUrl').value.trim();
+    const file = document.getElementById('editFile').files[0];
+    if (file) img = await compressImage(file);
+    else if (!img) {
+      const current = tokensState.find(t => t.id === editingId);
+      img = current ? current.img : '';
+    }
+    updateTokenData(editingId, { name, img });
+    closeModal();
+  }
+
+  function resetPositions() {
+    if (!confirm('Voltar jogadores e bola para a formação inicial? (Nomes e fotos serão mantidos)')) return;
+    defaultTokens.forEach(def => updateTokenData(def.id, { x: def.x, y: def.y }));
+  }
+
+  renderAll();
+</script>
+</body>
+</html>
